@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
 """
-godown — gofile.io ダウンローダー Webアプリ
+godown — gofile.io downloader web app
 
-ローカルでも、Render等の無料Webサービスにデプロイしても動く。
-処理(トークン計算・コンテンツ取得・ダウンロード・ZIP化)はすべてサーバー側で行い、
-できあがったZIPはブラウザから直接ダウンロードできる(サーバー上にパスを固定保存しない)。
-進捗ログは日本語/英語(lang="ja"/"en")に対応している。
+Runs locally or on a free web service such as Render. All the work (token
+calculation, content lookup, downloading and zipping) happens on the server,
+and the finished ZIP is handed to the browser as a normal download.
 
-流れ:
-    1. POST /api/list        URLからファイル一覧(名前・サイズ・サムネの有無)だけ取得
-    2. GET  /api/thumbnail/.. 一覧のサムネイル画像をサーバー経由で中継表示
-    3. POST /api/start        選んだファイルだけダウンロード→ZIP化
-    4. GET  /download/..      できたZIPをブラウザにダウンロードさせる
+Flow:
+    1. POST /api/list          Fetch only the file list (name, size, thumbnail flag) from a URL
+    2. GET  /api/thumbnail/..  Relay each thumbnail image through the server
+    3. POST /api/start         Download the selected files and pack them into a ZIP
+    4. GET  /api/status/..     Poll the log and the progress (percent) of the job
+    5. GET  /download/..       Hand the finished ZIP to the browser
 
-ローカル実行:
+Run locally:
     pip install -r requirements.txt
     python app.py
-    ブラウザで http://127.0.0.1:5000 を開く
+    Then open http://127.0.0.1:5000 in a browser.
 """
-from __future__ import annotations  # Python 3.9でも動くようにするため
+from __future__ import annotations  # keeps the type hints working on Python 3.9
 
 import hashlib
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 import requests
@@ -37,68 +37,65 @@ app = Flask(__name__)
 
 API_BASE = "https://api.gofile.io"
 USER_AGENT = "Mozilla/5.0"
-WT_SALT = "12af056dacea0b"  # gofile公式Webクライアントが使っている固定ソルト
+WT_SALT = "12af056dacea0b"  # fixed salt used by the official gofile web client
 
-# 完成したZIPを一時的に置いておく場所(ダウンロードされたら消える)
+# Where finished ZIPs are kept until they are downloaded (or expire)
 JOB_STORAGE_DIR = Path(tempfile.gettempdir()) / "gofile_intake_jobs"
 JOB_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-# 何らかの理由で回収されなかった古いZIP/一覧情報を掃除するまでの時間
-MAX_AGE_SECONDS = 2 * 60 * 60  # 2時間
+# How long an uncollected ZIP / file list is kept before it is cleaned up
+MAX_AGE_SECONDS = 2 * 60 * 60  # 2 hours
+
+CHUNK_SIZE = 1 << 16
+
+# Share of the progress bar given to downloading. The rest is ZIP creation.
+DOWNLOAD_WEIGHT = 85
 
 JOBS: dict = {}
 JOBS_LOCK = threading.Lock()
 
-# URLから取得したファイル一覧(選択待ち)。listing_idごとにセッションとファイル情報を保持する。
+# File lists fetched from a URL and waiting for the user's selection.
+# Each listing keeps its own gofile session and file info.
 LISTINGS: dict = {}
 LISTINGS_LOCK = threading.Lock()
 
-DEFAULT_LANG = "ja"
-SUPPORTED_LANGS = ("ja", "en")
-
-MESSAGES = {
-    "creating_account": {"ja": "ゲストアカウントを作成中...", "en": "Creating guest account..."},
-    "fetching_content": {"ja": "コンテンツ情報を取得中...", "en": "Fetching content info..."},
-    "downloading": {"ja": "ダウンロード中: {}", "en": "Downloading: {}"},
-    "zipping": {"ja": "ZIPを作成中...", "en": "Creating ZIP..."},
-    "done": {"ja": "完了。ダウンロードできます。", "en": "Done. Ready to download."},
-    "error_prefix": {"ja": "エラー:", "en": "Error:"},
-    "password_required": {
-        "ja": "パスワードが必要、または間違っています。",
-        "en": "Password required or incorrect.",
-    },
-    "url_missing": {"ja": "URLが指定されていません", "en": "No URL was provided"},
-    "file_not_found": {"ja": "ファイルが見つかりません", "en": "File not found"},
-    "no_files_found": {"ja": "ファイルが見つかりませんでした", "en": "No files were found"},
-    "listing_expired": {
-        "ja": "一覧の有効期限が切れました。もう一度URLを入力してください。",
-        "en": "This file list has expired. Please enter the URL again.",
-    },
-    "no_selection": {"ja": "ファイルを1つ以上選んでください", "en": "Select at least one file"},
-}
-
-
-def resolve_lang(value) -> str:
-    return value if value in SUPPORTED_LANGS else DEFAULT_LANG
-
-
-def t(key: str, lang: str, *fmt_args) -> str:
-    template = MESSAGES[key].get(lang, MESSAGES[key][DEFAULT_LANG])
-    return template.format(*fmt_args) if fmt_args else template
-
 
 class PasswordRequiredError(RuntimeError):
-    """パスワードが必要、または間違っている場合に送出する。"""
+    """Raised when a password is required or the given one is wrong."""
 
 
 def sanitize_zip_name(name: str | None, fallback: str) -> str:
-    """ユーザーが指定したZIP名を安全なファイル名に整える。空や不正な場合はfallbackを使う。"""
+    """Turn the user-supplied ZIP name into a safe file name. Falls back if empty or invalid."""
     name = (name or "").strip()
     if name.lower().endswith(".zip"):
         name = name[:-4]
     name = re.sub(r'[\\/:*?"<>|]', "_", name).strip().rstrip(". ")
     name = name[:150]
     return name or fallback
+
+
+def safe_segment(name: str, fallback: str = "file") -> str:
+    """Make a single file or folder name safe to create on disk.
+    Path separators are replaced and '.' / '..' are rejected so a name can never escape its folder."""
+    name = re.sub(r"[\\/\x00]", "_", str(name or ""))
+    return fallback if name.strip() in ("", ".", "..") else name
+
+
+def unique_path(dest_dir: str, name: str, used: set) -> str:
+    """Return a path inside dest_dir that does not collide with a file saved earlier.
+
+    A repeated name becomes 'name (1).ext', 'name (2).ext', ... Collisions are checked
+    case-insensitively, because ZIP extractors on Windows and macOS treat 'A.txt' and
+    'a.txt' as the same file."""
+    stem, ext = os.path.splitext(name)
+    candidate = name
+    count = 0
+    while os.path.join(dest_dir, candidate).casefold() in used:
+        count += 1
+        candidate = f"{stem} ({count}){ext}"
+    path = os.path.join(dest_dir, candidate)
+    used.add(path.casefold())
+    return path
 
 
 # ---------------- gofile API helper ----------------
@@ -110,7 +107,7 @@ def extract_content_id(url_or_id: str) -> str:
 
 
 def generate_website_token(user_agent: str, account_token: str) -> str:
-    """gofile公式Webクライアントと同じ方法でX-Website-Tokenを計算する。"""
+    """Compute X-Website-Token the same way the official gofile web client does."""
     time_slot = int(time.time()) // 14400
     raw = f"{user_agent}::en-US::{account_token}::{time_slot}::{WT_SALT}"
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -161,12 +158,15 @@ def get_content(session, content_id, account_token, password_hash=None):
     return content
 
 
-def download_file(session: requests.Session, url: str, dest_path: str):
+def download_file(session: requests.Session, url: str, dest_path: str, on_chunk=None):
+    """Download url to dest_path. on_chunk(n) is called with the size of each chunk written."""
     with session.get(url, stream=True, timeout=60) as r:
         r.raise_for_status()
         with open(dest_path, "wb") as f:
-            for chunk in r.iter_content(chunk_size=1 << 16):
+            for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
                 f.write(chunk)
+                if on_chunk:
+                    on_chunk(len(chunk))
 
 
 def _append_file(node: dict, rel_dir: str, files: list):
@@ -194,8 +194,8 @@ def _collect_files(session, node, account_token, password_hash, rel_dir, files):
 
 
 def build_file_list(session, content, account_token, password_hash):
-    """gofileのコンテンツツリーを再帰的にたどり、ファイルだけをフラットな一覧にする。
-    フォルダ構造は各ファイルの rel_dir(相対フォルダパス)として保持する。"""
+    """Walk the gofile content tree and flatten it into a plain list of files.
+    The folder structure is kept as each file's rel_dir (relative folder path)."""
     root_name = content.get("name", content.get("id"))
     files: list = []
     if content.get("type") == "folder":
@@ -211,51 +211,128 @@ def build_file_list(session, content, account_token, password_hash):
     return root_name, files
 
 
-# ---------------- job runner (選択されたファイルのダウンロード) ----------------
+# ---------------- progress ----------------
 
-def run_job(job_id: str, session: requests.Session, files: list, root_name: str, zip_name: str, lang: str):
+def new_progress(files: list) -> dict:
+    return {
+        "phase": "downloading",  # downloading -> zipping -> done
+        "downloaded": 0,  # bytes downloaded so far
+        "total": sum(int(f.get("size") or 0) for f in files),  # bytes expected, as reported by gofile
+        "zipped": 0,  # bytes written into the ZIP so far
+        "zip_total": 0,  # bytes to be written into the ZIP (known once downloading is over)
+        "files_done": 0,
+        "files_total": len(files),
+        "file_index": 0,  # 1-based index of the file being downloaded
+    }
+
+
+def progress_percent(p: dict) -> int:
+    """Overall percent (0-100): downloading fills the first DOWNLOAD_WEIGHT %, ZIP creation the rest.
+    It stays below 100 until the job is really done."""
+    if p["phase"] == "done":
+        return 100
+
+    if p["phase"] == "zipping":
+        fraction = p["zipped"] / p["zip_total"] if p["zip_total"] else 1.0
+        return min(99, DOWNLOAD_WEIGHT + int((100 - DOWNLOAD_WEIGHT) * min(fraction, 1.0)))
+
+    if p["total"] > 0:
+        fraction = p["downloaded"] / p["total"]
+    else:  # gofile reported no sizes, so count files instead
+        fraction = p["files_done"] / max(p["files_total"], 1)
+    return min(DOWNLOAD_WEIGHT, int(DOWNLOAD_WEIGHT * min(fraction, 1.0)))
+
+
+def add_file_to_zip(zf: zipfile.ZipFile, path: str, arcname: str, on_chunk):
+    """Write one file into the ZIP in chunks so that progress can be reported."""
+    info = zipfile.ZipInfo.from_file(path, arcname)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with open(path, "rb") as src, zf.open(info, "w") as dst:
+        while True:
+            chunk = src.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            dst.write(chunk)
+            on_chunk(len(chunk))
+
+
+# ---------------- job runner (downloads the selected files) ----------------
+
+def run_job(job_id: str, session: requests.Session, files: list, root_name: str, zip_name: str):
     def log(msg: str):
         with JOBS_LOCK:
             JOBS[job_id]["log"].append(msg)
 
+    def set_progress(**fields):
+        with JOBS_LOCK:
+            JOBS[job_id]["progress"].update(fields)
+
+    def add_progress(field: str, amount: int):
+        with JOBS_LOCK:
+            JOBS[job_id]["progress"][field] += amount
+
+    # The stored name is the job_id to avoid collisions; the name the user sees is zip_name
+    zip_path = str(JOB_STORAGE_DIR / f"{job_id}.zip")
+
     try:
         with tempfile.TemporaryDirectory() as tmp_root:
-            target_dir = os.path.join(tmp_root, root_name)
+            target_dir = os.path.join(tmp_root, safe_segment(root_name, "download"))
             os.makedirs(target_dir, exist_ok=True)
 
-            for f in files:
-                dest_dir = os.path.join(target_dir, f["rel_dir"]) if f["rel_dir"] else target_dir
-                os.makedirs(dest_dir, exist_ok=True)
-                dest = os.path.join(dest_dir, f["name"])
-                log(t("downloading", lang, f["name"]))
-                download_file(session, f["link"], dest)
+            used: set = set()  # paths already taken, used to number duplicate names
+            saved: list = []
 
-            log(t("zipping", lang))
-            # 内部的な保存名はjob_idにして衝突を避け、ダウンロード時のファイル名はzip_nameにする
-            zip_base = str(JOB_STORAGE_DIR / job_id)
-            zip_path = shutil.make_archive(zip_base, "zip", target_dir)
+            for index, f in enumerate(files, start=1):
+                rel_parts = [safe_segment(part, "folder") for part in Path(f["rel_dir"]).parts]
+                dest_dir = os.path.join(target_dir, *rel_parts)
+                os.makedirs(dest_dir, exist_ok=True)
+                dest = unique_path(dest_dir, safe_segment(f["name"]), used)
+
+                set_progress(file_index=index)
+                log(f"Downloading: {f['name']}")
+                download_file(session, f["link"], dest, lambda n: add_progress("downloaded", n))
+                saved.append(dest)
+                set_progress(files_done=index)
+
+            set_progress(phase="zipping", zip_total=sum(os.path.getsize(p) for p in saved))
+            log("Creating ZIP...")
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for path in saved:
+                    add_file_to_zip(
+                        zf, path, os.path.relpath(path, target_dir), lambda n: add_progress("zipped", n)
+                    )
 
         with JOBS_LOCK:
-            JOBS[job_id]["status"] = "done"
-            JOBS[job_id]["zip_path"] = zip_path
-            JOBS[job_id]["download_name"] = f"{zip_name}.zip"
-            JOBS[job_id]["created_at"] = time.time()
-        log(t("done", lang))
+            job = JOBS[job_id]
+            job["status"] = "done"
+            job["zip_path"] = zip_path
+            job["download_name"] = f"{zip_name}.zip"
+            job["created_at"] = time.time()
+            job["progress"]["phase"] = "done"
+            job["log"].append("Done. Ready to download.")
 
     except Exception as e:  # noqa: BLE001
+        try:
+            os.remove(zip_path)  # do not leave a half-written ZIP behind
+        except OSError:
+            pass
         with JOBS_LOCK:
             JOBS[job_id]["status"] = "error"
-        log(f"{t('error_prefix', lang)} {e}")
+        log(f"Error: {e}")
 
 
 def cleanup_old_entries():
-    """一定時間放置されたZIP/ファイル一覧を掃除する(ディスク・メモリ圧迫防止)。"""
+    """Remove ZIPs and file lists that nobody collected (keeps disk and memory in check)."""
     while True:
         time.sleep(600)
         cutoff = time.time() - MAX_AGE_SECONDS
 
         with JOBS_LOCK:
-            expired_jobs = [jid for jid, j in JOBS.items() if j.get("created_at", 0) and j["created_at"] < cutoff]
+            expired_jobs = [
+                jid
+                for jid, j in JOBS.items()
+                if j["status"] != "running" and j.get("created_at", 0) and j["created_at"] < cutoff
+            ]
             for jid in expired_jobs:
                 zip_path = JOBS[jid].get("zip_path")
                 if zip_path and os.path.isfile(zip_path):
@@ -283,8 +360,8 @@ def index():
 
 @app.route("/ping")
 def ping():
-    """UptimeRobotやcron-job.orgなど外形監視からの定期pingを受けて、
-    Renderの無料プランがスリープしないようにするための軽いエンドポイント。"""
+    """Lightweight endpoint for periodic pings from an uptime monitor (UptimeRobot, cron-job.org, ...)
+    so that Render's free plan does not put the app to sleep."""
     return "ok", 200
 
 
@@ -293,10 +370,9 @@ def list_contents():
     data = request.get_json(force=True) or {}
     url = (data.get("url") or "").strip()
     password = data.get("password") or None
-    lang = resolve_lang(data.get("lang"))
 
     if not url:
-        return jsonify({"error": t("url_missing", lang)}), 400
+        return jsonify({"error": "No URL was provided"}), 400
 
     try:
         content_id = extract_content_id(url)
@@ -307,12 +383,12 @@ def list_contents():
         content = get_content(session, content_id, account_token, password_hash)
         root_name, files = build_file_list(session, content, account_token, password_hash)
     except PasswordRequiredError:
-        return jsonify({"error": t("password_required", lang)}), 400
+        return jsonify({"error": "Password required or incorrect."}), 400
     except Exception as e:  # noqa: BLE001
-        return jsonify({"error": f"{t('error_prefix', lang)} {e}"}), 400
+        return jsonify({"error": f"Error: {e}"}), 400
 
     if not files:
-        return jsonify({"error": t("no_files_found", lang)}), 400
+        return jsonify({"error": "No files were found"}), 400
 
     listing_id = uuid.uuid4().hex
     with LISTINGS_LOCK:
@@ -365,25 +441,31 @@ def start():
     data = request.get_json(force=True) or {}
     listing_id = data.get("listing_id")
     selected_ids = data.get("selected_ids") or []
-    lang = resolve_lang(data.get("lang"))
 
     listing = LISTINGS.get(listing_id)
     if not listing:
-        return jsonify({"error": t("listing_expired", lang)}), 400
+        return jsonify({"error": "This file list has expired. Please enter the URL again."}), 400
 
     selected_files = [listing["files"][fid] for fid in selected_ids if fid in listing["files"]]
     if not selected_files:
-        return jsonify({"error": t("no_selection", lang)}), 400
+        return jsonify({"error": "Select at least one file"}), 400
 
     zip_name = sanitize_zip_name(data.get("zip_name"), listing["content_id"])
 
     job_id = uuid.uuid4().hex
     with JOBS_LOCK:
-        JOBS[job_id] = {"status": "running", "log": [], "zip_path": None, "download_name": None}
+        JOBS[job_id] = {
+            "status": "running",
+            "log": [],
+            "zip_path": None,
+            "download_name": None,
+            "created_at": time.time(),
+            "progress": new_progress(selected_files),
+        }
 
     thread = threading.Thread(
         target=run_job,
-        args=(job_id, listing["session"], selected_files, listing["root_name"], zip_name, lang),
+        args=(job_id, listing["session"], selected_files, listing["root_name"], zip_name),
         daemon=True,
     )
     thread.start()
@@ -393,19 +475,31 @@ def start():
 
 @app.route("/api/status/<job_id>")
 def status(job_id):
-    job = JOBS.get(job_id)
-    if not job:
-        return jsonify({"error": "not found"}), 404
-    # zip_pathは内部の実パスなのでクライアントには返さない
-    return jsonify({"status": job["status"], "log": job["log"], "ready": job["status"] == "done"})
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "not found"}), 404
+        p = job["progress"]
+        # zip_path is an internal path, so it is never sent to the client
+        payload = {
+            "status": job["status"],
+            "log": list(job["log"]),
+            "ready": job["status"] == "done",
+            "progress": {
+                "phase": p["phase"],
+                "percent": progress_percent(p),
+                "file_index": p["file_index"],
+                "files_total": p["files_total"],
+            },
+        }
+    return jsonify(payload)
 
 
 @app.route("/download/<job_id>")
 def download(job_id):
-    lang = resolve_lang(request.args.get("lang"))
     job = JOBS.get(job_id)
     if not job or job["status"] != "done" or not job.get("zip_path"):
-        return jsonify({"error": t("file_not_found", lang)}), 404
+        return jsonify({"error": "File not found"}), 404
     return send_file(job["zip_path"], as_attachment=True, download_name=job["download_name"])
 
 

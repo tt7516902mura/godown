@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,10 +12,6 @@
 </head>
 <body>
   <main class="ticket">
-    <div class="topbar">
-      <button id="langToggle" type="button" class="lang-toggle" aria-label="Switch language">EN</button>
-    </div>
-
     <div class="ticket-top">
       <div class="mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -26,9 +22,9 @@
       </div>
       <div class="ticket-heading">
         <h1>godown</h1>
-        <p class="tagline" data-i18n="tagline">リンクを渡すと、荷物を受け取って梱包します</p>
+        <p class="tagline">Give it a link — it fetches the goods and packs them up.</p>
       </div>
-      <div class="status-chip" id="statusChip" data-state="idle" data-i18n="status_idle">待機中</div>
+      <div class="status-chip" id="statusChip" data-state="idle">Idle</div>
     </div>
 
     <div class="perforation" aria-hidden="true"></div>
@@ -42,22 +38,29 @@
       <div class="line line-password">
         <label class="toggle">
           <input id="usePassword" type="checkbox">
-          <span data-i18n="password_toggle">ロック解除コードあり</span>
+          <span>Has an unlock code</span>
         </label>
-        <input id="password" type="password" data-i18n-placeholder="password_placeholder" placeholder="パスワード" class="hidden">
+        <input id="password" type="password" placeholder="Password" class="hidden">
       </div>
 
-      <button id="checkBtn" type="submit" class="btn-start" data-i18n="check_button">内容を確認</button>
+      <button id="checkBtn" type="submit" class="btn-start">Check contents</button>
     </form>
 
     <section id="fileListSection" class="file-list-section hidden">
       <div class="file-list-header">
         <label class="select-all">
           <input id="selectAll" type="checkbox" checked>
-          <span data-i18n="select_all">全部選ぶ</span>
+          <span>Select all</span>
         </label>
         <span id="selectionSummary" class="selection-summary"></span>
       </div>
+
+      <div class="sort-bar" role="group" aria-label="Sort files">
+        <span class="sort-label">SORT</span>
+        <button type="button" class="sort-btn" data-sort="name" aria-pressed="false">Name <span class="sort-arrow" aria-hidden="true"></span></button>
+        <button type="button" class="sort-btn" data-sort="size" aria-pressed="false">Size <span class="sort-arrow" aria-hidden="true"></span></button>
+      </div>
+
       <ul id="fileList" class="file-list"></ul>
 
       <div class="line">
@@ -65,7 +68,17 @@
         <input id="zipName" type="text" spellcheck="false" autocomplete="off">
       </div>
 
-      <button id="startBtn" type="button" class="btn-start" data-i18n="start_button">受け取り開始</button>
+      <button id="startBtn" type="button" class="btn-start">Start pickup</button>
+    </section>
+
+    <section id="progressSection" class="progress hidden" data-state="running">
+      <div class="progress-head">
+        <span id="progressLabel" class="progress-label">Starting</span>
+        <span id="progressPercent" class="progress-percent">0%</span>
+      </div>
+      <div id="progressTrack" class="progress-track" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
     </section>
 
     <section id="manifest" class="manifest hidden" aria-live="polite">

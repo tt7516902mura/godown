@@ -6,6 +6,8 @@
   --line: #33363d;
   --tape: #e8a33d;
   --tape-dim: #b9822f;
+  --tape-hover: #f0b256;
+  --on-tape: #1b1500;
   --ok: #55c2a8;
   --err: #e0656a;
   --radius: 2px;
@@ -57,35 +59,11 @@ code, .mono {
   to { opacity: 1; transform: translateY(0); }
 }
 
-.topbar {
-  display: flex;
-  justify-content: flex-end;
-  padding: 10px 14px 0;
-}
-
-.lang-toggle {
-  font-family: "JetBrains Mono", monospace;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  color: var(--ink-dim);
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  padding: 4px 10px;
-  cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
-}
-
-.lang-toggle:hover {
-  color: var(--tape);
-  border-color: color-mix(in srgb, var(--tape) 45%, var(--line));
-}
-
 .ticket-top {
   display: flex;
   align-items: flex-start;
   gap: 14px;
-  padding: 16px 22px 20px;
+  padding: 22px 22px 20px;
 }
 
 .mark {
@@ -185,7 +163,7 @@ code, .mono {
 .line input[type="text"],
 .line input[type="password"] {
   font-family: "JetBrains Mono", monospace;
-  font-size: 16px; /* iOS Safariが入力時に勝手にズームするのを防ぐため16px以上にする */
+  font-size: 16px; /* keep at 16px or more so iOS Safari does not zoom in on focus */
   color: var(--ink);
   background: var(--paper-raised);
   border: 1px solid var(--line);
@@ -232,13 +210,13 @@ code, .mono {
   font-family: "Space Grotesk", sans-serif;
   font-size: 14.5px;
   font-weight: 700;
-  color: #1b1500;
+  color: var(--on-tape);
   background: var(--tape);
   cursor: pointer;
   transition: background 0.15s ease, transform 0.05s ease;
 }
 
-.btn-start:hover { background: #f0b256; }
+.btn-start:hover { background: var(--tape-hover); }
 .btn-start:active { transform: scale(0.99); }
 .btn-start:disabled {
   background: var(--tape-dim);
@@ -251,7 +229,7 @@ code, .mono {
   outline-offset: 2px;
 }
 
-/* ---- file list (ステップ1で取得したファイル一覧) ---- */
+/* ---- file list (fetched in step 1) ---- */
 
 .file-list-section {
   padding: 0 22px 22px;
@@ -288,6 +266,51 @@ code, .mono {
   font-size: 11px;
   color: var(--ink-dim);
   white-space: nowrap;
+}
+
+/* ---- sort bar ---- */
+
+.sort-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sort-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--ink-dim);
+  margin-right: 2px;
+}
+
+.sort-btn {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-dim);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.sort-btn:hover,
+.sort-btn.active {
+  color: var(--tape);
+  border-color: color-mix(in srgb, var(--tape) 45%, var(--line));
+}
+
+.sort-btn:focus-visible {
+  outline: 2px solid var(--tape);
+  outline-offset: 2px;
+}
+
+.sort-arrow {
+  display: inline-block;
+  width: 1ch; /* reserve the arrow's width so the button does not change size when toggled */
 }
 
 .file-list {
@@ -368,13 +391,65 @@ code, .mono {
   color: var(--ink-dim);
 }
 
-/* ---- manifest (progress log) ---- */
+/* ---- progress bar ---- */
+
+.progress {
+  border-top: 1px solid var(--line);
+  padding: 16px 22px 0;
+}
+
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+}
+
+.progress-label { color: var(--ink-dim); }
+
+.progress-percent {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-track {
+  height: 6px;
+  background: var(--paper-raised);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  width: 0;
+  height: 100%;
+  background: var(--tape);
+  transition: width 0.4s linear, background 0.2s ease;
+}
+
+.progress[data-state="done"] .progress-fill { background: var(--ok); }
+.progress[data-state="error"] .progress-fill { background: var(--err); }
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill { transition: none; }
+}
+
+/* ---- manifest (log) ---- */
 
 .manifest {
   border-top: 1px solid var(--line);
   padding: 16px 22px;
   max-height: 200px;
   overflow-y: auto;
+}
+
+.progress:not(.hidden) + .manifest {
+  border-top: none;
+  padding-top: 12px;
 }
 
 .manifest ol {
@@ -440,8 +515,8 @@ code, .mono {
   justify-content: center;
   gap: 8px;
   width: 100%;
-  color: #06231c;
-  background: var(--ok);
+  color: var(--on-tape);
+  background: var(--tape);
   font-family: "Space Grotesk", sans-serif;
   font-weight: 700;
   font-size: 14.5px;
@@ -451,8 +526,13 @@ code, .mono {
   transition: background 0.15s ease, transform 0.05s ease;
 }
 
-.download-link:hover { background: #6fd6bd; }
+.download-link:hover { background: var(--tape-hover); }
 .download-link:active { transform: scale(0.99); }
+
+.download-link:focus-visible {
+  outline: 2px solid var(--tape);
+  outline-offset: 2px;
+}
 
 /* ---- narrow screens (small phones) ---- */
 
@@ -465,6 +545,7 @@ code, .mono {
 
   .ticket-body { padding: 16px 16px 18px; }
 
+  .progress { padding-left: 16px; padding-right: 16px; }
   .manifest { padding-left: 16px; padding-right: 16px; }
   .stamp { margin-left: 16px; margin-right: 16px; }
   .file-list-section { padding: 0 16px 18px; }

@@ -1,53 +1,22 @@
-const TRANSLATIONS = {
-  ja: {
-    tagline: "リンクを渡すと、荷物を受け取って梱包します",
-    status_idle: "待機中",
-    status_running: "受け取り中",
-    status_done: "受け取り完了",
-    status_error: "失敗",
-    password_toggle: "ロック解除コードあり",
-    password_placeholder: "パスワード",
-    check_button: "内容を確認",
-    checking: "内容を確認中...",
-    start_button: "受け取り開始",
-    download_button: "ダウンロード！",
-    select_all: "全部選ぶ",
-    selected_summary: "{count}個選択中 ({size})",
-    manifest_received: "受け付けました...",
-    err_no_connection: "サーバーに接続できませんでした。",
-    err_start_failed: "開始に失敗しました",
-    err_check_failed: "内容の確認に失敗しました",
-    err_no_selection: "ファイルを1つ以上選んでください",
-    err_generic: "エラーが発生しました。上の記録を確認してください。",
-    err_lost_connection: "サーバーとの通信が不安定です。再接続しています...",
-    err_gave_up: "サーバーに接続できませんでした。時間をおいて試してください。",
-  },
-  en: {
-    tagline: "Give it a link — it fetches the goods and packs them up.",
-    status_idle: "Idle",
-    status_running: "Receiving",
-    status_done: "Delivered",
-    status_error: "Failed",
-    password_toggle: "Has an unlock code",
-    password_placeholder: "Password",
-    check_button: "Check contents",
-    checking: "Checking contents...",
-    start_button: "Start pickup",
-    download_button: "Download!",
-    select_all: "Select all",
-    selected_summary: "{count} selected ({size})",
-    manifest_received: "Received...",
-    err_no_connection: "Couldn't connect to the server.",
-    err_start_failed: "Failed to start",
-    err_check_failed: "Failed to check contents",
-    err_no_selection: "Select at least one file",
-    err_generic: "Something went wrong. Check the log above.",
-    err_lost_connection: "Connection is unstable. Reconnecting...",
-    err_gave_up: "Couldn't reach the server. Please try again later.",
-  },
+const TEXT = {
+  checking: "Checking contents...",
+  manifest_received: "Received...",
+  err_no_connection: "Couldn't connect to the server.",
+  err_start_failed: "Failed to start",
+  err_check_failed: "Failed to check contents",
+  err_no_selection: "Select at least one file",
+  err_generic: "Something went wrong. Check the log above.",
+  err_lost_connection: "Connection is unstable. Reconnecting...",
+  err_gave_up: "Couldn't reach the server. Please try again later.",
+  download_button: "Download!",
 };
 
-const LANG_STORAGE_KEY = "godown_lang";
+const STATUS_LABELS = {
+  idle: "Idle",
+  running: "Receiving",
+  done: "Delivered",
+  error: "Failed",
+};
 
 const ICONS = {
   image:
@@ -103,70 +72,32 @@ const fileListSection = document.getElementById("fileListSection");
 const fileListEl = document.getElementById("fileList");
 const selectAllEl = document.getElementById("selectAll");
 const selectionSummaryEl = document.getElementById("selectionSummary");
+const sortButtons = document.querySelectorAll(".sort-btn");
 const startBtn = document.getElementById("startBtn");
 const zipNameEl = document.getElementById("zipName");
+const progressSection = document.getElementById("progressSection");
+const progressLabelEl = document.getElementById("progressLabel");
+const progressPercentEl = document.getElementById("progressPercent");
+const progressTrack = document.getElementById("progressTrack");
+const progressFill = document.getElementById("progressFill");
 const manifest = document.getElementById("manifest");
 const manifestList = document.getElementById("manifestList");
 const resultSection = document.getElementById("resultSection");
-const langToggle = document.getElementById("langToggle");
 
-let currentLang = "ja";
-let lastKnownStatusState = "idle";
 let currentListing = null; // { listing_id, files: [{id, name, size, mimetype, has_thumbnail, rel_dir}] }
 const selectedIds = new Set();
 
-function detectInitialLang() {
-  try {
-    const saved = localStorage.getItem(LANG_STORAGE_KEY);
-    if (saved === "ja" || saved === "en") return saved;
-  } catch (e) {
-    /* localStorageが使えない環境でも致命的にしない */
-  }
-  return navigator.language && navigator.language.toLowerCase().startsWith("en") ? "en" : "ja";
-}
-
-function tr(key) {
-  return (TRANSLATIONS[currentLang] && TRANSLATIONS[currentLang][key]) || TRANSLATIONS.ja[key] || key;
-}
-
-function applyTranslations() {
-  document.documentElement.lang = currentLang;
-  langToggle.textContent = currentLang === "ja" ? "EN" : "JA";
-
-  document.querySelectorAll("[data-i18n]").forEach((el) => {
-    el.textContent = tr(el.dataset.i18n);
-  });
-  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
-    el.placeholder = tr(el.dataset.i18nPlaceholder);
-  });
-
-  setStatus(lastKnownStatusState);
-  updateSelectionSummary();
-}
-
-function setLang(lang) {
-  currentLang = lang === "en" ? "en" : "ja";
-  try {
-    localStorage.setItem(LANG_STORAGE_KEY, currentLang);
-  } catch (e) {
-    /* 保存できなくても致命的にしない */
-  }
-  applyTranslations();
-}
-
-langToggle.addEventListener("click", () => {
-  setLang(currentLang === "ja" ? "en" : "ja");
-});
+// Sort state for the file list. key === null keeps the order returned by the server.
+const sortState = { key: null, dir: "asc" };
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 usePasswordEl.addEventListener("change", () => {
   passwordEl.classList.toggle("hidden", !usePasswordEl.checked);
 });
 
 function setStatus(state) {
-  lastKnownStatusState = state;
   statusChip.dataset.state = state;
-  const key = { idle: "status_idle", running: "status_running", done: "status_done", error: "status_error" }[state];
-  statusChip.textContent = tr(key);
+  statusChip.textContent = STATUS_LABELS[state];
 }
 
 function renderManifest(lines) {
@@ -196,28 +127,101 @@ function showFatalError(message) {
   checkBtn.disabled = false;
 }
 
-// ---------------- ステップ1: 内容の確認(ファイル一覧の取得) ----------------
+// ---------------- Progress bar ----------------
+
+function renderProgress({ percent, label, state }) {
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  progressSection.classList.remove("hidden");
+  progressSection.dataset.state = state;
+  progressLabelEl.textContent = label;
+  progressPercentEl.textContent = `${value}%`;
+  progressFill.style.width = `${value}%`;
+  progressTrack.setAttribute("aria-valuenow", String(value));
+}
+
+function progressLabelFor(progress, status) {
+  if (status === "error") return STATUS_LABELS.error;
+  if (status === "done") return "Ready";
+  if (progress.phase === "zipping") return "Creating ZIP";
+  if (progress.file_index > 0) return `Downloading files (${progress.file_index}/${progress.files_total})`;
+  return "Starting";
+}
+
+// ---------------- Step 1: check contents (fetch the file list) ----------------
+
+function displayPath(file) {
+  return file.rel_dir ? `${file.rel_dir}/${file.name}` : file.name;
+}
+
+function sortedFiles() {
+  const files = currentListing.files.slice();
+  if (!sortState.key) return files;
+
+  const sign = sortState.dir === "asc" ? 1 : -1;
+  files.sort((a, b) => {
+    const byName = nameCollator.compare(displayPath(a), displayPath(b));
+    if (sortState.key === "name") return sign * byName;
+    const bySize = (a.size || 0) - (b.size || 0);
+    return bySize !== 0 ? sign * bySize : byName; // equal sizes fall back to A-Z
+  });
+  return files;
+}
+
+function updateSortButtons() {
+  sortButtons.forEach((btn) => {
+    const active = sortState.key === btn.dataset.sort;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.querySelector(".sort-arrow").textContent = active ? (sortState.dir === "asc" ? "↑" : "↓") : "";
+  });
+}
+
+sortButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!currentListing) return;
+    const key = btn.dataset.sort;
+    if (sortState.key === key) {
+      sortState.dir = sortState.dir === "asc" ? "desc" : "asc";
+    } else {
+      sortState.key = key;
+      sortState.dir = key === "size" ? "desc" : "asc"; // biggest first for size, A-Z for name
+    }
+    updateSortButtons();
+    renderRows();
+    fileListEl.scrollTop = 0;
+  });
+});
 
 function renderFileList(files) {
-  fileListEl.innerHTML = "";
   selectedIds.clear();
+  files.forEach((file) => selectedIds.add(file.id));
+  sortState.key = null;
+  sortState.dir = "asc";
 
-  files.forEach((file) => {
-    selectedIds.add(file.id);
+  updateSortButtons();
+  renderRows();
+  fileListSection.classList.remove("hidden");
+}
 
+// Rebuilds the rows in the current sort order. The selection is kept in selectedIds.
+function renderRows() {
+  const totalCount = currentListing.files.length;
+  fileListEl.innerHTML = "";
+
+  sortedFiles().forEach((file) => {
     const li = document.createElement("li");
     li.className = "file-row";
 
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.checked = true;
+    checkbox.checked = selectedIds.has(file.id);
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) {
         selectedIds.add(file.id);
       } else {
         selectedIds.delete(file.id);
       }
-      syncSelectAllState(files.length);
+      syncSelectAllState(totalCount);
       updateSelectionSummary();
     });
 
@@ -242,7 +246,7 @@ function renderFileList(files) {
     meta.className = "file-meta";
     const nameEl = document.createElement("div");
     nameEl.className = "file-name";
-    nameEl.textContent = file.rel_dir ? `${file.rel_dir}/${file.name}` : file.name;
+    nameEl.textContent = displayPath(file);
     const sizeEl = document.createElement("div");
     sizeEl.className = "file-size";
     sizeEl.textContent = formatBytes(file.size);
@@ -255,9 +259,8 @@ function renderFileList(files) {
     fileListEl.appendChild(li);
   });
 
-  syncSelectAllState(files.length);
+  syncSelectAllState(totalCount);
   updateSelectionSummary();
-  fileListSection.classList.remove("hidden");
 }
 
 function syncSelectAllState(totalCount) {
@@ -270,9 +273,7 @@ function updateSelectionSummary() {
   const totalSize = currentListing.files
     .filter((f) => selectedIds.has(f.id))
     .reduce((sum, f) => sum + (f.size || 0), 0);
-  selectionSummaryEl.textContent = tr("selected_summary")
-    .replace("{count}", String(selectedIds.size))
-    .replace("{size}", formatBytes(totalSize));
+  selectionSummaryEl.textContent = `${selectedIds.size} selected (${formatBytes(totalSize)})`;
   startBtn.disabled = selectedIds.size === 0;
 }
 
@@ -305,14 +306,14 @@ checkForm.addEventListener("submit", async (event) => {
   checkBtn.disabled = true;
   fileListSection.classList.add("hidden");
   resultSection.classList.add("hidden");
+  progressSection.classList.add("hidden");
   manifest.classList.add("hidden");
   setStatus("running");
-  statusChip.textContent = tr("checking");
+  statusChip.textContent = TEXT.checking;
 
   const body = {
     url,
     password: usePasswordEl.checked ? passwordEl.value : null,
-    lang: currentLang,
   };
 
   let res;
@@ -324,7 +325,7 @@ checkForm.addEventListener("submit", async (event) => {
     });
   } catch (e) {
     checkBtn.disabled = false;
-    showFatalError(tr("err_no_connection"));
+    showFatalError(TEXT.err_no_connection);
     return;
   }
 
@@ -332,7 +333,7 @@ checkForm.addEventListener("submit", async (event) => {
   checkBtn.disabled = false;
 
   if (!res.ok || !data) {
-    showFatalError((data && data.error) || tr("err_check_failed"));
+    showFatalError((data && data.error) || TEXT.err_check_failed);
     return;
   }
 
@@ -342,7 +343,7 @@ checkForm.addEventListener("submit", async (event) => {
   renderFileList(data.files);
 });
 
-// ---------------- ステップ2: 選択したファイルのダウンロード ----------------
+// ---------------- Step 2: download the selected files ----------------
 
 async function pollStatus(jobId, failCount = 0) {
   let res;
@@ -350,11 +351,11 @@ async function pollStatus(jobId, failCount = 0) {
     res = await fetch(`/api/status/${jobId}`);
   } catch (e) {
     if (failCount < 6) {
-      renderManifest([tr("err_lost_connection")]);
+      renderManifest([TEXT.err_lost_connection]);
       setTimeout(() => pollStatus(jobId, failCount + 1), 1500);
       return;
     }
-    showFatalError(tr("err_gave_up"));
+    showFatalError(TEXT.err_gave_up);
     return;
   }
 
@@ -364,14 +365,21 @@ async function pollStatus(jobId, failCount = 0) {
       setTimeout(() => pollStatus(jobId, failCount + 1), 1500);
       return;
     }
-    showFatalError(tr("err_gave_up"));
+    showFatalError(TEXT.err_gave_up);
     return;
   }
 
   renderManifest(job.log || []);
 
+  const progress = job.progress || { phase: "downloading", percent: 0, file_index: 0, files_total: 0 };
+  renderProgress({
+    percent: progress.percent,
+    label: progressLabelFor(progress, job.status),
+    state: job.status === "done" ? "done" : job.status === "error" ? "error" : "running",
+  });
+
   if (job.status === "running") {
-    setTimeout(() => pollStatus(jobId, 0), 800);
+    setTimeout(() => pollStatus(jobId, 0), 500);
     return;
   }
 
@@ -383,20 +391,20 @@ async function pollStatus(jobId, failCount = 0) {
     resultSection.className = "stamp ok";
     resultSection.innerHTML = "";
     const link = document.createElement("a");
-    link.href = `/download/${jobId}?lang=${currentLang}`;
+    link.href = `/download/${jobId}`;
     link.className = "download-link";
-    link.textContent = tr("download_button");
+    link.textContent = TEXT.download_button;
     resultSection.appendChild(link);
   } else {
     setStatus("error");
     resultSection.className = "stamp error";
-    resultSection.textContent = tr("err_generic");
+    resultSection.textContent = TEXT.err_generic;
   }
 }
 
 startBtn.addEventListener("click", async () => {
   if (!currentListing || selectedIds.size === 0) {
-    showFatalError(tr("err_no_selection"));
+    showFatalError(TEXT.err_no_selection);
     return;
   }
 
@@ -404,13 +412,13 @@ startBtn.addEventListener("click", async () => {
   setStatus("running");
   manifest.classList.remove("hidden");
   resultSection.classList.add("hidden");
-  renderManifest([tr("manifest_received")]);
+  renderProgress({ percent: 0, label: "Starting", state: "running" });
+  renderManifest([TEXT.manifest_received]);
 
   const body = {
     listing_id: currentListing.listing_id,
     selected_ids: Array.from(selectedIds),
     zip_name: zipNameEl.value.trim(),
-    lang: currentLang,
   };
 
   let res;
@@ -421,23 +429,23 @@ startBtn.addEventListener("click", async () => {
       body: JSON.stringify(body),
     });
   } catch (e) {
-    showFatalError(tr("err_no_connection"));
+    showFatalError(TEXT.err_no_connection);
     return;
   }
 
   const data = await parseJsonSafe(res);
 
   if (!res.ok || !data) {
-    showFatalError((data && data.error) || tr("err_start_failed"));
+    showFatalError((data && data.error) || TEXT.err_start_failed);
     return;
   }
 
   if (!data.job_id) {
-    showFatalError(tr("err_start_failed"));
+    showFatalError(TEXT.err_start_failed);
     return;
   }
 
   pollStatus(data.job_id);
 });
 
-setLang(detectInitialLang());
+setStatus("idle");
